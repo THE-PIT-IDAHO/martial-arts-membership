@@ -123,6 +123,12 @@ export function computeMembershipMonthlyRecurringCents(
   now: Date = new Date(),
 ): number {
   if (!isBillableMembership(membership, now)) return 0;
+  // Paid-in-full / one-time plans are charged once up front. A contract
+  // term on them (e.g. "12 month PIF") made isBillableMembership see
+  // "still in contract" and the whole PIF amount was counted as a
+  // monthly payment -- on the Monthly Payments report and the
+  // dashboard's MRR tile.
+  if (membership.membershipPlan.billingCycle === "ONE_TIME") return 0;
   const raw = membership.customPriceCents ?? membership.membershipPlan.priceCents ?? 0;
   const effective = getEffectivePriceAfterDiscountCents(raw, discountRows);
   if (effective <= 0) return 0;
