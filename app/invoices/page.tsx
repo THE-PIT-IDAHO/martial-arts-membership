@@ -26,7 +26,7 @@ type Invoice = {
   };
 };
 
-const STATUS_OPTIONS = ["ALL", "PENDING", "PAID", "PAST_DUE", "FAILED", "VOID"] as const;
+const STATUS_OPTIONS = ["ALL", "PAST_DUE,FAILED", "PENDING", "PAID", "PAST_DUE", "FAILED", "VOID"] as const;
 
 function statusBadge(status: string) {
   const colors: Record<string, string> = {
@@ -53,7 +53,13 @@ export default function InvoicesPage() {
   const [loading, setLoading] = useState(true);
 
   // Filters
+  // ?status=... preselects the filter (the dashboard's Past Due tile
+  // links here with PAST_DUE,FAILED).
   const [statusFilter, setStatusFilter] = useState("ALL");
+  useEffect(() => {
+    const s = new URLSearchParams(window.location.search).get("status");
+    if (s && (STATUS_OPTIONS as readonly string[]).includes(s)) setStatusFilter(s);
+  }, []);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -289,7 +295,7 @@ export default function InvoicesPage() {
               className="rounded-md border border-gray-300 px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary"
             >
               {STATUS_OPTIONS.map(s => (
-                <option key={s} value={s}>{s === "ALL" ? "All Statuses" : s.replace("_", " ")}</option>
+                <option key={s} value={s}>{s === "ALL" ? "All Statuses" : s === "PAST_DUE,FAILED" ? "Past Due + Failed" : s.replace("_", " ")}</option>
               ))}
             </select>
           </div>

@@ -15,7 +15,9 @@ export async function GET(req: Request) {
 
     const where: Record<string, unknown> = { clientId };
     if (memberId) where.memberId = memberId;
-    if (status) where.status = status;
+    // Comma list = any of these (dashboard "Past Due" tile links with
+    // PAST_DUE,FAILED to match what it counts).
+    if (status) where.status = status.includes(",") ? { in: status.split(",") } : status;
     if (from || to) {
       const dueDateFilter: Record<string, Date> = {};
       if (from) dueDateFilter.gte = new Date(from);

@@ -757,7 +757,7 @@ export default function DashboardPage() {
                 className={`rounded-lg border bg-white p-4 cursor-pointer hover:border-primary transition-colors ${
                   data.billing.pastDueCount > 0 ? "border-red-300 bg-red-50" : "border-gray-200"
                 }`}
-                onClick={() => router.push("/memberships")}
+                onClick={() => router.push("/invoices?status=PAST_DUE,FAILED")}
               >
                 <p className="text-xs font-semibold uppercase text-gray-500">Past Due</p>
                 <p className={`mt-1 text-2xl font-bold ${data.billing.pastDueCount > 0 ? "text-red-600" : ""}`}>
