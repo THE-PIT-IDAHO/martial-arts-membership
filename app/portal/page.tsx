@@ -47,6 +47,13 @@ interface TrialInfo {
   status: string;
 }
 
+interface AccountIssue {
+  level: "error" | "warning" | "info";
+  title: string;
+  message: string;
+  action?: { label: string; href: string };
+}
+
 interface ChildInfo {
   id: string;
   firstName: string;
@@ -73,6 +80,10 @@ export default function PortalDashboard() {
   // greeting -- fetched separately from the main page data so it can
   // refresh on nav without re-pulling everything else.
   const [unread, setUnread] = useState(0);
+  // Why the account isn't working (inactive membership, past-due
+  // payment, expired card...). Loaded separately -- it hits Stripe for
+  // card expiry, so it shouldn't hold up the rest of the page.
+  const [issues, setIssues] = useState<AccountIssue[]>([]);
 
   useEffect(() => {
     Promise.all([
@@ -109,6 +120,12 @@ export default function PortalDashboard() {
       if (feat?.features) setFeatures(feat.features);
       setLoading(false);
     });
+    fetch("/api/portal/account-status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.issues)) setIssues(data.issues);
+      })
+      .catch(() => {});
     fetch("/api/portal/notifications/unread")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -151,6 +168,42 @@ export default function PortalDashboard() {
         </div>
         <p className="text-gray-500 mt-0.5">Welcome back to your portal.</p>
       </div>
+
+      {/* Account status: tells the member WHY classes/features are
+          missing instead of leaving them guessing. */}
+      {issues.length > 0 && (
+        <div className="mb-6 space-y-3">
+          {issues.map((issue, i) => {
+            const styles =
+              issue.level === "error"
+                ? { box: "bg-red-50 border-red-200", title: "text-red-800", text: "text-red-700", btn: "bg-red-600 hover:bg-red-700" }
+                : issue.level === "warning"
+                  ? { box: "bg-amber-50 border-amber-200", title: "text-amber-800", text: "text-amber-700", btn: "bg-amber-600 hover:bg-amber-700" }
+                  : { box: "bg-blue-50 border-blue-200", title: "text-blue-800", text: "text-blue-700", btn: "bg-blue-600 hover:bg-blue-700" };
+            return (
+              <div key={i} className={`rounded-2xl border p-4 ${styles.box}`}>
+                <div className="flex items-start gap-2">
+                  <svg className={`w-5 h-5 flex-shrink-0 mt-0.5 ${styles.title}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+                  </svg>
+                  <div className="flex-1 min-w-0">
+                    <p className={`font-semibold text-sm ${styles.title}`}>{issue.title}</p>
+                    <p className={`text-sm mt-0.5 ${styles.text}`}>{issue.message}</p>
+                    {issue.action && (
+                      <Link
+                        href={issue.action.href}
+                        className={`inline-block mt-2 rounded-lg px-3 py-1.5 text-xs font-semibold text-white ${styles.btn}`}
+                      >
+                        {issue.action.label}
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Stats Cards */}
       <div className="grid grid-cols-2 gap-3 mb-6">
