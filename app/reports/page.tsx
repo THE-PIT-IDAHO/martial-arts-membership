@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AppLayout } from "@/components/app-layout";
 import BeltOrderPanel from "@/components/reports/BeltOrderPanel";
+import InventoryReportPanel from "@/components/reports/InventoryReportPanel";
 import { generateReportPdf } from "@/lib/report-pdf";
 import { formatDateDisplay } from "@/lib/dates";
 import {
@@ -21,7 +22,7 @@ import {
 
 type ReportDateRange = "today" | "week" | "month" | "quarter" | "year" | "custom";
 
-type ReportType = "membership" | "attendance" | "revenue" | "retention" | "recurring" | "beltOrder" | "custom";
+type ReportType = "membership" | "attendance" | "revenue" | "retention" | "recurring" | "beltOrder" | "inventory" | "custom";
 
 // All possible data fields that can be included in reports
 type ReportDataFields = {
@@ -1115,6 +1116,17 @@ const DEFAULT_REPORTS: ReportConfig[] = [
     type: "beltOrder",
     enabled: true,
     dateRange: "year", // unused -- the panel has its own choices
+    fields: { ...DEFAULT_FIELDS },
+  },
+  {
+    // Built-in inventory sheet: every POS item / variant with type,
+    // cost and price. Own panel, like Belt Order.
+    id: "inventory",
+    name: "Inventory",
+    description: "Every store item and variant with type, quantity, cost and price",
+    type: "inventory",
+    enabled: true,
+    dateRange: "year", // unused -- inventory is a point-in-time snapshot
     fields: { ...DEFAULT_FIELDS },
   },
 ];
@@ -2627,6 +2639,16 @@ export default function ReportsPage() {
                 <p className="text-xs text-gray-500">How many of each belt and size to order.</p>
               </div>
               <BeltOrderPanel />
+            </div>
+          </div>
+        ) : activeReport?.type === "inventory" ? (
+          <div className="space-y-4 report-print-area">
+            <div className="rounded-lg border border-gray-200 bg-white p-4">
+              <div className="mb-4">
+                <h3 className="text-lg font-semibold">{activeReport.name}</h3>
+                <p className="text-xs text-gray-500">Current stock: item, variant, type, cost and price.</p>
+              </div>
+              <InventoryReportPanel />
             </div>
           </div>
         ) : loading ? (
