@@ -850,8 +850,8 @@ export default function CalendarPage() {
     setSelectedClass(classSession);
     setSelectedDate(clickedDate);
     setEditOption("future");
-    setRangeStartDate(clickedDate.toISOString().split("T")[0]);
-    setRangeEndDate(clickedDate.toISOString().split("T")[0]);
+    setRangeStartDate(toLocalDateStr(clickedDate));
+    setRangeEndDate(toLocalDateStr(clickedDate));
     setModalStep("view");
     setClassAttendees([]);
     setMemberSearch("");
@@ -1548,31 +1548,13 @@ export default function CalendarPage() {
         if (selectedClass.isRecurring) {
           // Fork: exclude this date from the recurring parent + create a new
           // non-recurring class at the new time so the change only affects
-          // this one occurrence. Pull canonical excludedDates from the server
-          // so prior exclusions in this session aren't dropped (would cause
-          // previously-deleted occurrences to reappear).
+          // this one occurrence. The server merges the date into the stored
+          // list (addExcludedDates) so earlier exclusions are never dropped.
           const dateStr = toLocalDateStr(selectedDate);
-          let excludedDates: string[] = [];
-          try {
-            const freshRes = await fetch(`/api/classes/${selectedClass.id}`);
-            if (freshRes.ok) {
-              const freshData = await freshRes.json();
-              const raw = freshData?.class?.excludedDates;
-              if (raw) {
-                try { excludedDates = JSON.parse(raw); } catch { excludedDates = []; }
-              }
-            }
-          } catch {
-            if (selectedClass.excludedDates) {
-              try { excludedDates = JSON.parse(selectedClass.excludedDates); } catch { /* ignore */ }
-            }
-          }
-          if (!excludedDates.includes(dateStr)) excludedDates.push(dateStr);
-
           const excludeRes = await fetch(`/api/classes/${selectedClass.id}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ excludedDates: JSON.stringify(excludedDates) }),
+            body: JSON.stringify({ addExcludedDates: [dateStr] }),
           });
           if (!excludeRes.ok) throw new Error("Failed to exclude original date");
 
@@ -1716,38 +1698,16 @@ export default function CalendarPage() {
     try {
       if (editOption === "single") {
         if (selectedClass.isRecurring) {
-          // For recurring classes, add the date to excludedDates instead of deleting.
-          // Fetch the canonical excludedDates from the server first — `selectedClass`
-          // can be stale (e.g. another exclusion added earlier in this session never
-          // re-hydrated the in-memory copy), and writing a stale array back would
-          // drop those prior exclusions and the class would reappear.
+          // For recurring classes, add the date to excludedDates instead of
+          // deleting. The server merges it into the stored list
+          // (addExcludedDates) -- sending a whole list from here wiped
+          // earlier exclusions whenever the client's copy was stale or
+          // its re-fetch failed, so deleted dates kept coming back.
           const dateStr = toLocalDateStr(selectedDate);
-          let excludedDates: string[] = [];
-          try {
-            const freshRes = await fetch(`/api/classes/${selectedClass.id}`);
-            if (freshRes.ok) {
-              const freshData = await freshRes.json();
-              const raw = freshData?.class?.excludedDates;
-              if (raw) {
-                try { excludedDates = JSON.parse(raw); } catch { excludedDates = []; }
-              }
-            }
-          } catch {
-            // Fall back to local state if the fresh fetch fails
-            if (selectedClass.excludedDates) {
-              try { excludedDates = JSON.parse(selectedClass.excludedDates); } catch {}
-            }
-          }
-          if (!excludedDates.includes(dateStr)) {
-            excludedDates.push(dateStr);
-          }
-
           const response = await fetch(`/api/classes/${selectedClass.id}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              excludedDates: JSON.stringify(excludedDates),
-            }),
+            body: JSON.stringify({ addExcludedDates: [dateStr] }),
           });
           if (!response.ok) throw new Error("Failed to exclude class date");
 
@@ -1769,35 +1729,12 @@ export default function CalendarPage() {
 
         for (const cls of classesOnDay) {
           if (cls.isRecurring) {
-            // For recurring classes, add the date to excludedDates. Pull the
-            // canonical list from the server first so prior exclusions added in
-            // this session aren't dropped (would otherwise make a deleted class
-            // reappear).
-            let excludedDates: string[] = [];
-            try {
-              const freshRes = await fetch(`/api/classes/${cls.id}`);
-              if (freshRes.ok) {
-                const freshData = await freshRes.json();
-                const raw = freshData?.class?.excludedDates;
-                if (raw) {
-                  try { excludedDates = JSON.parse(raw); } catch { excludedDates = []; }
-                }
-              }
-            } catch {
-              if (cls.excludedDates) {
-                try { excludedDates = JSON.parse(cls.excludedDates); } catch {}
-              }
-            }
-            if (!excludedDates.includes(dateStr)) {
-              excludedDates.push(dateStr);
-            }
-
+            // For recurring classes, add the date to excludedDates (merged
+            // server-side so earlier exclusions are kept).
             const response = await fetch(`/api/classes/${cls.id}`, {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                excludedDates: JSON.stringify(excludedDates),
-              }),
+              body: JSON.stringify({ addExcludedDates: [dateStr] }),
             });
             if (!response.ok) {
               console.error(`Failed to exclude class ${cls.id} from date`);
@@ -1819,8 +1756,11 @@ export default function CalendarPage() {
         }
       } else if (editOption === "range") {
         // Delete classes within the date range
-        const startDate = new Date(rangeStartDate);
-        const endDate = new Date(rangeEndDate);
+        // + "T00:00:00" = local midnight. A bare "YYYY-MM-DD" parses as
+        // UTC, i.e. the previous evening here, which shifted the whole
+        // range back a day (Dec 18-25 deleted Dec 17-24).
+        const startDate = new Date(rangeStartDate + "T00:00:00");
+        const endDate = new Date(rangeEndDate + "T00:00:00");
         startDate.setHours(0, 0, 0, 0);
         endDate.setHours(23, 59, 59, 999);
 
@@ -1838,36 +1778,11 @@ export default function CalendarPage() {
           }
 
           if (datesToExclude.length > 0) {
-            // Pull canonical excludedDates from the server so we don't drop
-            // prior exclusions added in this session.
-            let excludedDates: string[] = [];
-            try {
-              const freshRes = await fetch(`/api/classes/${selectedClass.id}`);
-              if (freshRes.ok) {
-                const freshData = await freshRes.json();
-                const raw = freshData?.class?.excludedDates;
-                if (raw) {
-                  try { excludedDates = JSON.parse(raw); } catch { excludedDates = []; }
-                }
-              }
-            } catch {
-              if (selectedClass.excludedDates) {
-                try { excludedDates = JSON.parse(selectedClass.excludedDates); } catch {}
-              }
-            }
-            // Add new dates without duplicates
-            for (const d of datesToExclude) {
-              if (!excludedDates.includes(d)) {
-                excludedDates.push(d);
-              }
-            }
-
+            // Merged server-side so earlier exclusions are kept.
             const response = await fetch(`/api/classes/${selectedClass.id}`, {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                excludedDates: JSON.stringify(excludedDates),
-              }),
+              body: JSON.stringify({ addExcludedDates: datesToExclude }),
             });
             if (!response.ok) throw new Error("Failed to exclude class dates");
 

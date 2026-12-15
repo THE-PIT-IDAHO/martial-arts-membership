@@ -123,6 +123,25 @@ export async function PATCH(req: Request, { params }: Params) {
     if (programId !== undefined) updateData.programId = programId;
     if (color !== undefined) updateData.color = color;
     if (excludedDates !== undefined) updateData.excludedDates = excludedDates;
+
+    // addExcludedDates / removeExcludedDates: merge into the CURRENT
+    // stored list here on the server. The calendar used to GET the
+    // class, append a date and send the whole list back -- but that GET
+    // includes the full attendance history and fails on long-running
+    // classes, and on failure the client sent a list with ONLY the new
+    // date, wiping every earlier exclusion (deleting Dec 18 brought
+    // Dec 25 back, and vice versa).
+    const addEx: string[] = Array.isArray(body?.addExcludedDates) ? body.addExcludedDates.filter((d: unknown) => typeof d === "string") : [];
+    const removeEx: string[] = Array.isArray(body?.removeExcludedDates) ? body.removeExcludedDates.filter((d: unknown) => typeof d === "string") : [];
+    if (excludedDates === undefined && (addEx.length > 0 || removeEx.length > 0)) {
+      const current = await prisma.classSession.findUnique({ where: { id }, select: { excludedDates: true } });
+      let list: string[] = [];
+      try { list = current?.excludedDates ? JSON.parse(current.excludedDates) : []; } catch { list = []; }
+      if (!Array.isArray(list)) list = [];
+      for (const d of addEx) if (!list.includes(d)) list.push(d);
+      list = list.filter((d) => !removeEx.includes(d));
+      updateData.excludedDates = JSON.stringify(list);
+    }
     if (coachId !== undefined) updateData.coachId = coachId;
     if (coachName !== undefined) updateData.coachName = coachName;
     if (coachAttendsAsStudent !== undefined) updateData.coachAttendsAsStudent = !!coachAttendsAsStudent;
@@ -268,7 +287,8 @@ export async function PATCH(req: Request, { params }: Params) {
     const scheduleTouched =
       startsAt !== undefined ||
       endsAt !== undefined ||
-      excludedDates !== undefined;
+      excludedDates !== undefined ||
+      updateData.excludedDates !== undefined;
     if (scheduleTouched) {
       try {
         await cleanupGhostBookings({ classSessionId: id });
