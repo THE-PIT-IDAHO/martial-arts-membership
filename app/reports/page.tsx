@@ -588,7 +588,7 @@ type PaymentSummary = {
 };
 
 // Base column identifiers for the member list table
-type BaseColumnId = "firstName" | "lastName" | "status" | "memberNumber" | "hasPhoto" | "email" | "phone" | "style" | "rank" | "nextRank" | "latestPromotion" | "coach" | "promotionEligible" | "joinDate" | "waiver" | "membershipType" | "membershipPlan" | "monthlyPayment" | "outstandingBalance" | "nextPaymentDate" | "lastPaymentDate" | "autoRenew" | "expirationDate" | "totalClasses" | "salesItems" | "salesTypes" | "salesAmount" | "salesDate";
+type BaseColumnId = "firstName" | "lastName" | "status" | "memberNumber" | "hasPhoto" | "email" | "phone" | "address" | "dateOfBirth" | "age" | "emergencyContact" | "style" | "rank" | "nextRank" | "latestPromotion" | "coach" | "promotionEligible" | "joinDate" | "waiver" | "membershipType" | "membershipPlan" | "monthlyPayment" | "outstandingBalance" | "nextPaymentDate" | "lastPaymentDate" | "autoRenew" | "expirationDate" | "totalClasses" | "salesItems" | "salesTypes" | "salesAmount" | "salesDate";
 
 // Column ID can be a base column, a class type column, or one of the
 // per-style extras (current rank / belt size / belt text / next rank).
@@ -613,6 +613,10 @@ const MEMBER_DETAIL_COLUMNS = new Set<string>([
   "hasPhoto",
   "email",
   "phone",
+  "address",
+  "dateOfBirth",
+  "age",
+  "emergencyContact",
   "joinDate",
   "waiver",
   "membershipPlan",
@@ -627,6 +631,10 @@ const DEFAULT_COLUMN_ORDER: BaseColumnId[] = [
   "hasPhoto",
   "email",
   "phone",
+  "address",
+  "dateOfBirth",
+  "age",
+  "emergencyContact",
   "style",
   "rank",
   "nextRank",
@@ -659,6 +667,10 @@ const COLUMN_LABELS: Record<BaseColumnId, string> = {
   hasPhoto: "Has Photo",
   email: "Email",
   phone: "Phone",
+  address: "Address",
+  dateOfBirth: "Date of Birth",
+  age: "Age",
+  emergencyContact: "Emergency Contact",
   style: "Style",
   rank: "Rank",
   nextRank: "Next Rank",
@@ -681,6 +693,39 @@ const COLUMN_LABELS: Record<BaseColumnId, string> = {
   salesAmount: "Purchase Price",
   salesDate: "Purchase Date",
 };
+
+// Member-detail formatters shared by the table, sort and CSV export.
+function formatMemberAddress(m: any): string {
+  const cityState = [m?.city, m?.state].filter(Boolean).join(", ");
+  const tail = [cityState, m?.zipCode].filter(Boolean).join(" ");
+  return [m?.address, tail].filter(Boolean).join(", ");
+}
+
+// DOB is stored as a DateTime at midnight UTC; read the UTC parts so
+// it doesn't shift a day back in US timezones.
+function formatMemberDOB(m: any): string {
+  if (!m?.dateOfBirth) return "";
+  const d = new Date(m.dateOfBirth);
+  if (isNaN(d.getTime())) return "";
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}`;
+}
+
+function computeMemberAge(m: any): number | null {
+  if (!m?.dateOfBirth) return null;
+  const d = new Date(m.dateOfBirth);
+  if (isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getUTCFullYear();
+  const beforeBirthday =
+    now.getMonth() < d.getUTCMonth() ||
+    (now.getMonth() === d.getUTCMonth() && now.getDate() < d.getUTCDate());
+  if (beforeBirthday) age--;
+  return age;
+}
+
+function formatEmergencyContact(m: any): string {
+  return [m?.emergencyContactName, m?.emergencyContactPhone].filter(Boolean).join(" — ");
+}
 
 // Helper to check if a column is a class type column
 function isClassTypeColumn(colId: ColumnId): colId is `classType:${string}` {
@@ -3073,6 +3118,21 @@ export default function ReportsPage() {
                             aVal = a.phone || "";
                             bVal = b.phone || "";
                             break;
+                          case "address":
+                            aVal = formatMemberAddress(a).toLowerCase();
+                            bVal = formatMemberAddress(b).toLowerCase();
+                            break;
+                          case "dateOfBirth":
+                          case "age":
+                            // Older members first on ascending age; DOB ascending = oldest first too.
+                            aVal = a.dateOfBirth ? new Date(a.dateOfBirth).getTime() : Number.MAX_SAFE_INTEGER;
+                            bVal = b.dateOfBirth ? new Date(b.dateOfBirth).getTime() : Number.MAX_SAFE_INTEGER;
+                            if (sortColumn === "age") { const t = aVal; aVal = bVal; bVal = t; }
+                            break;
+                          case "emergencyContact":
+                            aVal = formatEmergencyContact(a).toLowerCase();
+                            bVal = formatEmergencyContact(b).toLowerCase();
+                            break;
                           case "style":
                             aVal = (a.primaryStyle || "").toLowerCase();
                             bVal = (b.primaryStyle || "").toLowerCase();
@@ -3303,6 +3363,10 @@ export default function ReportsPage() {
                         case "memberNumber": return activeReport.fields.showMemberNumber;
                         case "email": return activeReport.fields.showMemberEmails;
                         case "phone": return activeReport.fields.showMemberPhones;
+                        case "address": return activeReport.fields.showMemberAddresses;
+                        case "dateOfBirth": return activeReport.fields.showMemberDOB;
+                        case "age": return activeReport.fields.showMemberAge;
+                        case "emergencyContact": return activeReport.fields.showEmergencyContacts;
                         case "hasPhoto": return activeReport.fields.showHasPhoto;
                         // Legacy "primary" columns retired -- fall through
                         // to default: return false.
@@ -3445,6 +3509,10 @@ export default function ReportsPage() {
                         case "hasPhoto": return m.photoUrl ? "Yes" : "No";
                         case "email": return m.email || "";
                         case "phone": return m.phone || "";
+                        case "address": return formatMemberAddress(m);
+                        case "dateOfBirth": return formatMemberDOB(m);
+                        case "age": { const a = computeMemberAge(m); return a === null ? "" : String(a); }
+                        case "emergencyContact": return formatEmergencyContact(m);
                         case "style": return m.primaryStyle || "";
                         case "rank": return m.rank || "";
                         case "nextRank": return computeNextRankFromPrimary(m, availableStyles);
@@ -3709,6 +3777,14 @@ export default function ReportsPage() {
                                   return activeReport.fields.showMemberEmails;
                                 case "phone":
                                   return activeReport.fields.showMemberPhones;
+                                case "address":
+                                  return activeReport.fields.showMemberAddresses;
+                                case "dateOfBirth":
+                                  return activeReport.fields.showMemberDOB;
+                                case "age":
+                                  return activeReport.fields.showMemberAge;
+                                case "emergencyContact":
+                                  return activeReport.fields.showEmergencyContacts;
                                 // "style" / "rank" / "nextRank" base columns
                                 // retired -- fall through to default: false.
                                 // Row expansion + per-style columns replace
@@ -4078,6 +4154,16 @@ export default function ReportsPage() {
                                           return m.email || "—";
                                         case "phone":
                                           return m.phone || "—";
+                                        case "address":
+                                          return formatMemberAddress(m) || "—";
+                                        case "dateOfBirth":
+                                          return formatMemberDOB(m) || "—";
+                                        case "age": {
+                                          const age = computeMemberAge(m);
+                                          return age === null ? "—" : age;
+                                        }
+                                        case "emergencyContact":
+                                          return formatEmergencyContact(m) || "—";
                                         case "style":
                                           return m.primaryStyle || "—";
                                         case "rank":
