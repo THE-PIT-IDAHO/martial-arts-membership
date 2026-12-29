@@ -154,6 +154,14 @@ export async function PATCH(req: Request, { params }: Params) {
     if (spaceId !== undefined) updateData.spaceId = spaceId || null;
     if (kioskEnabled !== undefined) updateData.kioskEnabled = kioskEnabled;
     if (mobileConfirm !== undefined) updateData.mobileConfirm = mobileConfirm;
+    // Schedule fields. Previously ignored here, so "delete all future"
+    // (which sets scheduleEndDate) silently did nothing.
+    if (body.isRecurring !== undefined) updateData.isRecurring = !!body.isRecurring;
+    if (body.frequencyNumber !== undefined) updateData.frequencyNumber = parseInt(body.frequencyNumber) || 1;
+    if (body.frequencyUnit !== undefined && ["Day", "Week"].includes(body.frequencyUnit)) updateData.frequencyUnit = body.frequencyUnit;
+    if (body.scheduleStartDate !== undefined) updateData.scheduleStartDate = body.scheduleStartDate ? new Date(body.scheduleStartDate) : null;
+    if (body.scheduleEndDate !== undefined) updateData.scheduleEndDate = body.scheduleEndDate ? new Date(body.scheduleEndDate) : null;
+    if (body.isOngoing !== undefined) updateData.isOngoing = !!body.isOngoing;
     if (minAge !== undefined) updateData.minAge = minAge != null ? parseInt(minAge) || null : null;
     if (maxAge !== undefined) updateData.maxAge = maxAge != null ? parseInt(maxAge) || null : null;
 
@@ -288,7 +296,12 @@ export async function PATCH(req: Request, { params }: Params) {
       startsAt !== undefined ||
       endsAt !== undefined ||
       excludedDates !== undefined ||
-      updateData.excludedDates !== undefined;
+      updateData.excludedDates !== undefined ||
+      updateData.frequencyNumber !== undefined ||
+      updateData.frequencyUnit !== undefined ||
+      updateData.scheduleStartDate !== undefined ||
+      updateData.scheduleEndDate !== undefined ||
+      updateData.isOngoing !== undefined;
     if (scheduleTouched) {
       try {
         await cleanupGhostBookings({ classSessionId: id });

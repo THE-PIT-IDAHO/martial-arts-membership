@@ -40,6 +40,9 @@ interface ClassSession {
   maxAge: number | null;
   bookingEnabled: boolean;
   bookingCutoffMins: number | null;
+  cancellationCutoffMins?: number | null;
+  coachAttendsAsStudent?: boolean;
+  mobileConfirm?: boolean;
   bookingAdvanceDays: number | null;
   kioskEnabled: boolean;
   locationId: string | null;
@@ -375,6 +378,12 @@ export default function CalendarPage() {
   const [maxCapacity, setMaxCapacity] = useState("");
   const [bookingCutoffMins, setBookingCutoffMins] = useState("");
   const [bookingAdvanceDays, setBookingAdvanceDays] = useState("");
+  const [cancellationCutoffMins, setCancellationCutoffMins] = useState("");
+  const [classColor, setClassColor] = useState("#a3a3a3");
+  const [editMinAge, setEditMinAge] = useState("");
+  const [editMaxAge, setEditMaxAge] = useState("");
+  const [coachAttendsAsStudent, setCoachAttendsAsStudent] = useState(false);
+  const [mobileConfirm, setMobileConfirm] = useState(false);
   const [locations, setLocations] = useState<{ id: string; name: string }[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState("");
   const [spaces, setSpaces] = useState<{ id: string; name: string }[]>([]);
@@ -1474,6 +1483,12 @@ export default function CalendarPage() {
     setMaxCapacity(selectedClass.maxCapacity != null ? String(selectedClass.maxCapacity) : "");
     setBookingCutoffMins(selectedClass.bookingCutoffMins != null ? String(selectedClass.bookingCutoffMins) : "");
     setBookingAdvanceDays(selectedClass.bookingAdvanceDays != null ? String(selectedClass.bookingAdvanceDays) : "");
+    setCancellationCutoffMins(selectedClass.cancellationCutoffMins != null ? String(selectedClass.cancellationCutoffMins) : "");
+    setClassColor(selectedClass.color || "#a3a3a3");
+    setEditMinAge(selectedClass.minAge != null ? String(selectedClass.minAge) : "");
+    setEditMaxAge(selectedClass.maxAge != null ? String(selectedClass.maxAge) : "");
+    setCoachAttendsAsStudent(!!selectedClass.coachAttendsAsStudent);
+    setMobileConfirm(!!selectedClass.mobileConfirm);
     setSelectedLocationId(selectedClass.locationId || "");
     setSelectedSpaceId(selectedClass.spaceId || "");
 
@@ -1520,6 +1535,12 @@ export default function CalendarPage() {
         maxCapacity: maxCapacity || null,
         bookingCutoffMins: bookingCutoffMins || null,
         bookingAdvanceDays: bookingAdvanceDays || null,
+        cancellationCutoffMins: cancellationCutoffMins || null,
+        color: classColor || "#a3a3a3",
+        minAge: editMinAge || null,
+        maxAge: editMaxAge || null,
+        coachAttendsAsStudent,
+        mobileConfirm,
         locationId: selectedLocationId || null,
         spaceId: selectedSpaceId || null,
       };
@@ -1566,7 +1587,6 @@ export default function CalendarPage() {
               startsAt: newStartsAt.toISOString(),
               endsAt: newEndsAt.toISOString(),
               isRecurring: false,
-              color: selectedClass.color || "#a3a3a3",
             }),
           });
           if (!createRes.ok) throw new Error("Failed to create one-off class");
@@ -1620,27 +1640,73 @@ export default function CalendarPage() {
           return;
         }
       } else if (editOption === "future") {
-        // Update all future occurrences
-        // This would update the recurring class settings
-        const selectedCoach = coaches.find(c => c.id === selectedCoachId);
-        const response = await fetch(`/api/classes/${selectedClass.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name,
-            classType,
-            classTypes: classTypesFor(selectedClass.classTypes),
-            coachId: selectedCoachId || null,
-            coachName: selectedCoach ? `${selectedCoach.firstName} ${selectedCoach.lastName}` : null,
-            bookingEnabled,
-            kioskEnabled,
-            maxCapacity: maxCapacity || null,
-            bookingCutoffMins: bookingCutoffMins || null,
-            bookingAdvanceDays: bookingAdvanceDays || null,
-            locationId: selectedLocationId || null,
-            spaceId: selectedSpaceId || null,
-          }),
-        });
+        // All future occurrences. Used to send only name/coach/booking
+        // fields, so style, rank, day and time edits were dropped.
+        const time = daySchedules[0]?.times[0];
+        if (!time) {
+          alert("No start/end time set.");
+          return;
+        }
+        const freqNum = Math.max(1, parseInt(frequencyNumber) || 1);
+        const freqUnit = frequencyUnit === "Day" ? "Day" : "Week";
+        if (!isOngoing && !scheduleEndDate) {
+          alert("Pick an end date, or tick Ongoing.");
+          return;
+        }
+        const endYmd = isOngoing ? null : scheduleEndDate;
+
+        const oldStart = new Date(selectedClass.startsAt);
+        const oldEnd = new Date(selectedClass.endsAt);
+        const hm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+        const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        const scheduleChanged =
+          selectedClass.isRecurring && (
+            daySchedules[0].day !== dayNames[oldStart.getDay()] ||
+            time.startTime !== hm(oldStart) ||
+            time.endTime !== hm(oldEnd) ||
+            freqNum !== (selectedClass.frequencyNumber || 1) ||
+            freqUnit !== (selectedClass.frequencyUnit === "Day" ? "Day" : "Week")
+          );
+
+        let response: Response;
+        if (scheduleChanged && selectedDate) {
+          // New day/time/frequency from the clicked date on; the old
+          // series (and its history) ends the day before.
+          response = await fetch(`/api/classes/${selectedClass.id}/split-future`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...sharedFields,
+              fromDate: toLocalDateStr(selectedDate),
+              day: daySchedules[0].day,
+              startTime: time.startTime,
+              endTime: time.endTime,
+              frequencyNumber: freqNum,
+              frequencyUnit: freqUnit,
+              endDate: endYmd,
+            }),
+          });
+          if (!response.ok) {
+            const err = await response.json().catch(() => null);
+            alert(err?.error || "Failed to change future classes");
+            return;
+          }
+        } else {
+          response = await fetch(`/api/classes/${selectedClass.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...sharedFields,
+              ...(selectedClass.isRecurring
+                ? {
+                    // Local noon so the date reads right in any timezone.
+                    scheduleEndDate: endYmd ? new Date(endYmd + "T12:00:00").toISOString() : null,
+                    isOngoing: !endYmd,
+                  }
+                : {}),
+            }),
+          });
+        }
 
         if (!response.ok) throw new Error("Failed to update class");
       }
@@ -1687,6 +1753,11 @@ export default function CalendarPage() {
     setMaxCapacity("");
     setBookingCutoffMins("");
     setBookingAdvanceDays("");
+    setCancellationCutoffMins("");
+    setEditMinAge("");
+    setEditMaxAge("");
+    setCoachAttendsAsStudent(false);
+    setMobileConfirm(false);
     setSelectedLocationId("");
     setSelectedSpaceId("");
   }
@@ -1822,7 +1893,9 @@ export default function CalendarPage() {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              scheduleEndDate: dayBefore.toISOString(),
+              // Noon local time so the stored date can't slip a day
+              // across timezones (midnight local = previous day in UTC-).
+              scheduleEndDate: new Date(toLocalDateStr(dayBefore) + "T12:00:00").toISOString(),
               isOngoing: false,
             }),
           });
@@ -3816,6 +3889,78 @@ export default function CalendarPage() {
                       </div>
                     </div>
 
+                    {/* Repeats + schedule end ("all future" on a repeating class) */}
+                    {editOption === "future" && selectedClass?.isRecurring && (
+                      <div className="space-y-2">
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-gray-700">Repeats</label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs text-gray-600">Every</span>
+                            <input
+                              type="number"
+                              min="1"
+                              value={frequencyNumber}
+                              onChange={(e) => setFrequencyNumber(e.target.value)}
+                              className="no-spinner w-12 rounded-md border border-gray-300 px-1.5 py-1 text-center text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                            />
+                            <select
+                              value={frequencyUnit === "Day" ? "Day" : "Week"}
+                              onChange={(e) => setFrequencyUnit(e.target.value as "Day" | "Week")}
+                              className="rounded-md border border-gray-300 px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                            >
+                              <option value="Week">Week(s)</option>
+                              <option value="Day">Day(s)</option>
+                            </select>
+                            {[
+                              { n: "1", label: "Weekly" },
+                              { n: "2", label: "Every 2 weeks" },
+                              { n: "3", label: "Every 3 weeks" },
+                              { n: "4", label: "Every 4 weeks" },
+                            ].map((p) => {
+                              const on = frequencyUnit !== "Day" && (parseInt(frequencyNumber) || 1) === parseInt(p.n);
+                              return (
+                                <button
+                                  key={p.n}
+                                  type="button"
+                                  onClick={() => { setFrequencyUnit("Week"); setFrequencyNumber(p.n); }}
+                                  className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${on ? "border-primary bg-primary text-white" : "border-gray-300 text-gray-700 hover:bg-gray-50"}`}
+                                >
+                                  {p.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-gray-700">Ends</label>
+                          <div className="flex flex-wrap items-center gap-3">
+                            <label className="flex items-center gap-1.5 text-xs text-gray-700">
+                              <input
+                                type="checkbox"
+                                checked={isOngoing}
+                                onChange={(e) => setIsOngoing(e.target.checked)}
+                                className="accent-red-600"
+                              />
+                              Ongoing (no end date)
+                            </label>
+                            {!isOngoing && (
+                              <input
+                                type="date"
+                                value={scheduleEndDate}
+                                onChange={(e) => setScheduleEndDate(e.target.value)}
+                                className="rounded-md border border-gray-300 px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                              />
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-[10px] text-gray-500">
+                          Changing the day, time or how often it repeats starts the new schedule on{" "}
+                          {selectedDate?.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.
+                          Earlier classes and their attendance stay as they were.
+                        </p>
+                      </div>
+                    )}
+
                     {/* Coach Selection */}
                     <div>
                       <label className="mb-1 block text-xs font-medium text-gray-700">
@@ -3908,9 +4053,71 @@ export default function CalendarPage() {
                           </label>
                         </div>
                       </div>
+                      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            id="editMobileConfirm"
+                            checked={mobileConfirm}
+                            onChange={(e) => setMobileConfirm(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-2 focus:ring-primary"
+                          />
+                          <label htmlFor="editMobileConfirm" className="text-xs font-medium text-gray-700 cursor-pointer">
+                            Mobile Check-In Confirms Attendance
+                          </label>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            id="editCoachAttends"
+                            checked={coachAttendsAsStudent}
+                            onChange={(e) => setCoachAttendsAsStudent(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-2 focus:ring-primary"
+                          />
+                          <label htmlFor="editCoachAttends" className="text-xs font-medium text-gray-700 cursor-pointer">
+                            Count coach&apos;s attendance toward their own style
+                          </label>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-gray-700">Age Requirement</label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min="0"
+                              max="99"
+                              value={editMinAge}
+                              onChange={(e) => setEditMinAge(e.target.value)}
+                              placeholder="Min"
+                              className="w-16 rounded-md border border-gray-300 px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                            />
+                            <span className="text-xs text-gray-400">to</span>
+                            <input
+                              type="number"
+                              min="0"
+                              max="99"
+                              value={editMaxAge}
+                              onChange={(e) => setEditMaxAge(e.target.value)}
+                              placeholder="Max"
+                              className="w-16 rounded-md border border-gray-300 px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                            />
+                            <span className="text-xs text-gray-400">years</span>
+                          </div>
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-gray-700">Color</label>
+                          <input
+                            type="color"
+                            value={classColor}
+                            onChange={(e) => setClassColor(e.target.value)}
+                            className="h-7 w-12 cursor-pointer rounded border border-gray-300"
+                          />
+                        </div>
+                      </div>
 
                       {bookingEnabled && (
-                        <div className="grid gap-2 grid-cols-3">
+                        <div className="grid gap-2 grid-cols-2 sm:grid-cols-4">
                           <div>
                             <label className="mb-1 block text-xs font-medium text-gray-700">
                               Max Capacity
@@ -3946,6 +4153,19 @@ export default function CalendarPage() {
                               min="0"
                               value={bookingCutoffMins}
                               onChange={(e) => setBookingCutoffMins(e.target.value)}
+                              placeholder="No cutoff"
+                              className="w-full rounded-md border border-gray-300 px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-gray-700" title="Members can't cancel their booking within this many minutes of class start.">
+                              Cancel Cutoff (mins)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={cancellationCutoffMins}
+                              onChange={(e) => setCancellationCutoffMins(e.target.value)}
                               placeholder="No cutoff"
                               className="w-full rounded-md border border-gray-300 px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-primary"
                             />
