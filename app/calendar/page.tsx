@@ -1450,9 +1450,11 @@ export default function CalendarPage() {
       setScheduleStartDate("");
     }
 
-    if (selectedClass.scheduleEndDate) {
+    // Ongoing wins: the calendar ignores scheduleEndDate when isOngoing
+    // is true, so a leftover end date must not untick Ongoing here.
+    if (selectedClass.scheduleEndDate && selectedClass.isOngoing === false) {
       const endDate = new Date(selectedClass.scheduleEndDate);
-      setScheduleEndDate(endDate.toISOString().split('T')[0]);
+      setScheduleEndDate(toLocalDateStr(endDate));
       setIsOngoing(false);
     } else {
       setScheduleEndDate("");
@@ -1885,19 +1887,12 @@ export default function CalendarPage() {
       } else if (editOption === "future") {
         // Delete this class and all future occurrences
         if (selectedClass.isRecurring) {
-          // For recurring classes, set the schedule end date to the day before selected date
-          const dayBefore = new Date(selectedDate!);
-          dayBefore.setDate(dayBefore.getDate() - 1);
-
-          const response = await fetch(`/api/classes/${selectedClass.id}`, {
-            method: "PATCH",
+          // Ends the class the day before the selected date, plus any
+          // later series of it left over from earlier schedule changes.
+          const response = await fetch(`/api/classes/${selectedClass.id}/end-future`, {
+            method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              // Noon local time so the stored date can't slip a day
-              // across timezones (midnight local = previous day in UTC-).
-              scheduleEndDate: new Date(toLocalDateStr(dayBefore) + "T12:00:00").toISOString(),
-              isOngoing: false,
-            }),
+            body: JSON.stringify({ fromDate: toLocalDateStr(selectedDate!) }),
           });
           if (!response.ok) throw new Error("Failed to update class schedule");
         } else {

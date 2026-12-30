@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getClientId } from "@/lib/tenant";
-import { formatDateInTimezone, getGymTimezone, localMidnightUtc } from "@/lib/dates";
+import { formatDateInTimezone, getDayOfWeekInTimezone, getGymTimezone, localMidnightUtc } from "@/lib/dates";
 import { cleanupGhostBookings } from "@/lib/ghost-bookings";
+import { endSeriesBeforeStart, findLaterSeries } from "@/lib/class-series";
 
 type Params = {
   params: Promise<{ id: string }>;
@@ -88,7 +89,13 @@ export async function POST(req: Request, { params }: Params) {
     try { excluded = origExcluded ? JSON.parse(origExcluded) : []; } catch { excluded = []; }
     const futureExcluded = excluded.filter((d) => d >= fromDate);
 
+    const origDow = getDayOfWeekInTimezone(original.startsAt, tz);
+
     const result = await prisma.$transaction(async (tx) => {
+      // Series left over from an earlier change of this class that start
+      // on/after fromDate -- the new schedule replaces them.
+      const later = await findLaterSeries(tx, original, fromDate, tz, Array.from(new Set([origDow, dow])), true);
+
       const copy = await tx.classSession.create({
         data: {
           ...base,
@@ -148,13 +155,38 @@ export async function POST(req: Request, { params }: Params) {
         await tx.attendance.updateMany({ where: { id: { in: attendanceIds } }, data: { classSessionId: copy.id } });
       }
 
+      // Fold the replaced series into the new one: bookings and
+      // attendance move over (skipping any member/date the new series
+      // already has), then those series stop before their first date.
+      let laterMoved = 0;
+      if (later.length > 0) {
+        const laterIds = later.map((r) => r.id);
+        const key = (m: string, d: Date) => `${m}|${d.toISOString()}`;
+        const haveB = new Set((await tx.classBooking.findMany({ where: { classSessionId: copy.id }, select: { memberId: true, bookingDate: true } })).map((b) => key(b.memberId, b.bookingDate)));
+        const moveB: string[] = [];
+        for (const b of await tx.classBooking.findMany({ where: { classSessionId: { in: laterIds } }, select: { id: true, memberId: true, bookingDate: true } })) {
+          const k = key(b.memberId, b.bookingDate);
+          if (!haveB.has(k)) { haveB.add(k); moveB.push(b.id); }
+        }
+        if (moveB.length > 0) await tx.classBooking.updateMany({ where: { id: { in: moveB } }, data: { classSessionId: copy.id } });
+        const haveA = new Set((await tx.attendance.findMany({ where: { classSessionId: copy.id }, select: { memberId: true, attendanceDate: true } })).map((a) => key(a.memberId, a.attendanceDate)));
+        const moveA: string[] = [];
+        for (const a of await tx.attendance.findMany({ where: { classSessionId: { in: laterIds } }, select: { id: true, memberId: true, attendanceDate: true } })) {
+          const k = key(a.memberId, a.attendanceDate);
+          if (!haveA.has(k)) { haveA.add(k); moveA.push(a.id); }
+        }
+        if (moveA.length > 0) await tx.attendance.updateMany({ where: { id: { in: moveA } }, data: { classSessionId: copy.id } });
+        laterMoved = moveB.length + moveA.length;
+        for (const r of later) await endSeriesBeforeStart(tx, r);
+      }
+
       // Original stops the day before.
       await tx.classSession.update({
         where: { id },
         data: { scheduleEndDate: noon(dayBefore), isOngoing: false },
       });
 
-      return { copyId: copy.id, movedBookings: bookingIds.length, movedAttendance: attendanceIds.length };
+      return { copyId: copy.id, movedBookings: bookingIds.length, movedAttendance: attendanceIds.length, replacedSeries: later.length, laterMoved };
     });
 
     try {
