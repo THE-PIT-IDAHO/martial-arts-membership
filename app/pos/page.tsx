@@ -208,6 +208,10 @@ type CartItem = {
   customPriceCents?: number;
   membershipStartDate?: string;
   membershipEndDate?: string;
+  // Duration picked in Configure for a one-time sale ("2 months"), so
+  // the contract shows what was sold instead of the plan template.
+  membershipDurationValue?: number;
+  membershipDurationUnit?: "days" | "weeks" | "months" | "years";
   // Per-sale override of the plan's recurring-vs-one-time behavior.
   // When set, the agreement modal + printable contract read from
   // THIS instead of plan.billingCycle -- so an admin toggling
@@ -255,6 +259,26 @@ function formatCents(cents: number): string {
 function parseCents(dollars: string): number {
   const num = parseFloat(dollars.replace(/[^0-9.-]/g, ""));
   return isNaN(num) ? 0 : Math.round(num * 100);
+}
+
+// Rough length of a duration in months, used to scale a plan's price
+// when the admin changes the duration (2 months of a $195/month plan
+// = $390). Only the ratio matters, so 30-day months are fine.
+function durationInMonths(value: number, unit: MembershipConfig["durationUnit"]): number {
+  const n = Number.isFinite(value) && value > 0 ? value : 1;
+  if (unit === "days") return n / 30;
+  if (unit === "weeks") return (n * 7) / 30;
+  if (unit === "years") return n * 12;
+  return n;
+}
+
+// "2 months (ends 3/1/2027)" for a configured one-time duration.
+function describeConfiguredDuration(item: { membershipDurationValue?: number; membershipDurationUnit?: string; membershipEndDate?: string }): string | null {
+  if (!item.membershipDurationValue || !item.membershipDurationUnit) return null;
+  const n = item.membershipDurationValue;
+  const unit = item.membershipDurationUnit.replace(/s$/, "");
+  const base = `${n} ${unit}${n === 1 ? "" : "s"}`;
+  return item.membershipEndDate ? `${base} (ends ${parseLocalDate(item.membershipEndDate).toLocaleDateString()})` : base;
 }
 
 export default function POSPage() {
@@ -376,6 +400,9 @@ export default function POSPage() {
   // Membership configuration modal
   const [showMembershipModal, setShowMembershipModal] = useState(false);
   const [selectedPlanForConfig, setSelectedPlanForConfig] = useState<MembershipPlan | null>(null);
+  // The plan's own duration (in months) when Configure opened -- the
+  // plan price covers this much time, so a changed duration scales it.
+  const [configBaseMonths, setConfigBaseMonths] = useState(1);
   const [membershipConfig, setMembershipConfig] = useState<MembershipConfig>({
     startDate: getTodayString(),
     isRecurring: true,
@@ -1110,6 +1137,7 @@ export default function POSPage() {
       }
     }
 
+    setConfigBaseMonths(durationInMonths(durationValue, durationUnit));
     setMembershipConfig({
       startDate: getTodayString(),
       isRecurring,
@@ -1124,6 +1152,25 @@ export default function POSPage() {
       firstMonthDiscountOnly: false,
     });
     setShowMembershipModal(true);
+  }
+
+  // Price for the chosen duration: the plan price scaled by how much
+  // longer/shorter it is than the plan's own length (setup fee charged
+  // once). Recurring sales bill the plan price each cycle, unscaled.
+  function scaledPriceFor(cfg: Pick<MembershipConfig, "isRecurring" | "durationValue" | "durationUnit">): string {
+    const plan = selectedPlanForConfig;
+    if (!plan) return "";
+    const ratio = cfg.isRecurring ? 1 : durationInMonths(cfg.durationValue, cfg.durationUnit) / (configBaseMonths || 1);
+    const cents = Math.round((plan.priceCents || 0) * ratio) + (plan.setupFeeCents || 0);
+    return (cents / 100).toFixed(2);
+  }
+
+  // Apply a duration / one-time change and re-price to match. The Price
+  // box stays editable -- typing in it afterwards wins until the
+  // duration changes again.
+  function updateDurationConfig(patch: Partial<Pick<MembershipConfig, "isRecurring" | "durationValue" | "durationUnit">>) {
+    const next = { ...membershipConfig, ...patch };
+    setMembershipConfig({ ...next, customPrice: scaledPriceFor(next) });
   }
 
   // Calculate end date from start date and duration.
@@ -1241,6 +1288,8 @@ export default function POSPage() {
         customPriceCents: recurringCents !== basePriceCents ? recurringCents : undefined,
         membershipStartDate: membershipConfig.startDate,
         membershipEndDate: endDate,
+        membershipDurationValue: membershipConfig.isRecurring ? undefined : membershipConfig.durationValue,
+        membershipDurationUnit: membershipConfig.isRecurring ? undefined : membershipConfig.durationUnit,
         // Persist the recurring/one-time toggle whenever it differs from
         // the plan's own billingCycle -- lets the contract wording
         // follow what the admin picked in Configure, not what the plan
@@ -1620,7 +1669,10 @@ export default function POSPage() {
             ? `Price: ${formatCents(item.unitPriceCents)} (one time)`
             : `Price: ${formatCents(item.unitPriceCents)}/${plan?.billingCycle?.toLowerCase() || "month"}`,
         );
-        if (plan?.contractLengthMonths) {
+        const configuredDuration = describeConfiguredDuration(item);
+        if (configuredDuration) {
+          lines.push(`Contract: ${configuredDuration}`);
+        } else if (plan?.contractLengthMonths) {
           const days = plan.contractLengthMonths;
           if (days >= 365 && days % 365 === 0) lines.push(`Contract: ${days / 365} year(s)`);
           else if (days >= 30 && days % 30 === 0) lines.push(`Contract: ${days / 30} month(s)`);
@@ -1758,9 +1810,11 @@ export default function POSPage() {
             ? item.isRecurringOverride === false
             : cycleUpper === "ONE_TIME";
           const isAutoRenew = !isOneTime && plan?.autoRenew !== false;
-          const billingCycleLabel = plan?.billingCycle
-            ? plan.billingCycle.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
-            : "Monthly";
+          const billingCycleLabel = isOneTime
+            ? "One Time"
+            : plan?.billingCycle
+              ? plan.billingCycle.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
+              : "Monthly";
 
           // Allowed styles → comma-separated list of NAMES (resolved
           // from the stylesById map; falls back to whatever the entry is
@@ -1813,7 +1867,7 @@ export default function POSPage() {
               // contract PDF surfaces it as "Expires" instead of the
               // misleading "Contract Length" wording.
               label: plan?.classCredits ? "Expires" : "Contract Length",
-              value: plan?.contractLengthMonths ? formatContractDuration(plan.contractLengthMonths) : "",
+              value: describeConfiguredDuration(item) || (plan?.contractLengthMonths ? formatContractDuration(plan.contractLengthMonths) : ""),
             },
             ...(plan?.classCredits
               ? [{
@@ -1836,7 +1890,7 @@ export default function POSPage() {
                   ? "Yes — auto-charged each billing cycle until cancelled"
                   : "No — manual renewal each cycle, not auto-charged",
             },
-            { label: isOneTime ? "Charge Date" : "Payment Due", value: paymentDueLine(item.membershipStartDate, plan?.billingCycle) },
+            { label: isOneTime ? "Charge Date" : "Payment Due", value: paymentDueLine(item.membershipStartDate, isOneTime ? "ONE_TIME" : plan?.billingCycle) },
             ...(paymentMethodStr ? [{ label: "Payment Method", value: paymentMethodStr }] : []),
             // Access controls — only render if the plan has values set.
             ...(plan?.classesPerDay ? [{ label: "Classes per Day", value: String(plan.classesPerDay) }] : []),
@@ -3438,7 +3492,7 @@ export default function POSPage() {
                       type="radio"
                       name="durationType"
                       checked={membershipConfig.isRecurring}
-                      onChange={() => setMembershipConfig({ ...membershipConfig, isRecurring: true })}
+                      onChange={() => updateDurationConfig({ isRecurring: true })}
                       className="text-primary focus:ring-primary"
                     />
                     <span className="text-sm text-gray-700">Recurring (no end date)</span>
@@ -3448,7 +3502,7 @@ export default function POSPage() {
                       type="radio"
                       name="durationType"
                       checked={!membershipConfig.isRecurring}
-                      onChange={() => setMembershipConfig({ ...membershipConfig, isRecurring: false })}
+                      onChange={() => updateDurationConfig({ isRecurring: false })}
                       className="text-primary focus:ring-primary"
                     />
                     <span className="text-sm text-gray-700">One Time</span>
@@ -3467,12 +3521,12 @@ export default function POSPage() {
                       type="number"
                       min="1"
                       value={membershipConfig.durationValue}
-                      onChange={(e) => setMembershipConfig({ ...membershipConfig, durationValue: parseInt(e.target.value) || 1 })}
+                      onChange={(e) => updateDurationConfig({ durationValue: parseInt(e.target.value) || 1 })}
                       className="w-24 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
                     />
                     <select
                       value={membershipConfig.durationUnit}
-                      onChange={(e) => setMembershipConfig({ ...membershipConfig, durationUnit: e.target.value as MembershipConfig["durationUnit"] })}
+                      onChange={(e) => updateDurationConfig({ durationUnit: e.target.value as MembershipConfig["durationUnit"] })}
                       className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
                     >
                       <option value="days">Days</option>
@@ -3920,9 +3974,11 @@ export default function POSPage() {
                 const isAutoRenew = !isOneTime && plan?.autoRenew !== false;
                 // Prettier billing-cycle label than the raw enum string;
                 // "one_time" -> "One Time" rather than "One_time".
-                const billingCycleLabel = plan?.billingCycle
-                  ? plan.billingCycle.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
-                  : "Monthly";
+                const billingCycleLabel = isOneTime
+                  ? "One Time"
+                  : plan?.billingCycle
+                    ? plan.billingCycle.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
+                    : "Monthly";
                 // Cancellation block only makes sense on recurring plans
                 // -- there's nothing to cancel on a one-time charge.
                 const hasCancellationBlock = !isOneTime
@@ -3971,11 +4027,11 @@ export default function POSPage() {
                                 whether it's the plan default, a manual price
                                 override, or a discounted first payment. */}
                             <div><span className="font-medium">First Payment:</span> {formatCents(firstMonthCents)}</div>
-                            {plan?.contractLengthMonths && (
+                            {(describeConfiguredDuration(item) || plan?.contractLengthMonths) && (
                               <div>
                                 <span className="font-medium">
                                   {plan?.classCredits ? "Expires:" : "Contract Length:"}
-                                </span> {formatDuration(plan.contractLengthMonths)}
+                                </span> {describeConfiguredDuration(item) || formatDuration(plan!.contractLengthMonths!)}
                               </div>
                             )}
                             {plan?.classCredits ? (
@@ -4005,7 +4061,7 @@ export default function POSPage() {
                                   : "No — manual renewal each cycle, not auto-charged"}
                             </div>
                             {item.membershipStartDate && (
-                              <div><span className="font-medium">{isOneTime ? "Charge Date:" : "Payment Due:"}</span> {paymentDueLine(item.membershipStartDate, plan?.billingCycle)}</div>
+                              <div><span className="font-medium">{isOneTime ? "Charge Date:" : "Payment Due:"}</span> {paymentDueLine(item.membershipStartDate, isOneTime ? "ONE_TIME" : plan?.billingCycle)}</div>
                             )}
                             {describePaymentMethodLocal() && (
                               <div className="col-span-2"><span className="font-medium">Payment Method:</span> {describePaymentMethodLocal()}</div>
